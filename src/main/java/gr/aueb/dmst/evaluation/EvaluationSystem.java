@@ -528,8 +528,9 @@ public class EvaluationSystem {
         new EvaluationSystem(serverUrl, numCalls, maxFloor, delayMs, mode).execute();
     }
     /**
-     * Ομαδοποιεί τις μετρήσεις του CSV ανά σενάριο και δημιουργεί αναφορά HTML
-     * με κάρτες συνολικών δεικτών (KPIs) και συγκριτικό πίνακα.
+    /**
+     * Ομαδοποιεί τις μετρήσεις του CSV ανά σενάριο και δημιουργεί διαδραστικό
+     * HTML Analytics Dashboard με KPI cards, γραφήματα Chart.js και πίνακες.
      */
     private static void generateHtmlReport(String csvPath, String htmlPath) {
         try {
@@ -575,6 +576,12 @@ public class EvaluationSystem {
             int latencyCount = 0;
             int totalSuccess = 0;
 
+            List<String> chartLabels = new ArrayList<>();
+            List<String> chartTotalDist = new ArrayList<>();
+            List<String> chartAvgDist = new ArrayList<>();
+            List<String> chartAvgLat = new ArrayList<>();
+            List<String> chartSuccess = new ArrayList<>();
+
             StringBuilder scenarioRowsHtml = new StringBuilder();
             for (Map.Entry<String, List<String[]>> entry : groupedByScenario.entrySet()) {
                 String scenario = entry.getKey();
@@ -609,8 +616,15 @@ public class EvaluationSystem {
                 totalSuccess += sSuccess;
 
                 double avgDist = sRows.isEmpty() ? 0 : sDist / sRows.size();
-                String latText = sLatCount > 0 ? String.format("%.2f ms", sLat / sLatCount) : "—";
+                double avgLat = sLatCount > 0 ? sLat / sLatCount : 0;
+                String latText = sLatCount > 0 ? String.format("%.2f ms", avgLat) : "—";
                 double successPct = sRows.isEmpty() ? 0 : (sSuccess * 100.0) / sRows.size();
+
+                chartLabels.add("\"" + scenario.replace("\"", "\\\"") + "\"");
+                chartTotalDist.add(String.format(java.util.Locale.US, "%.1f", sDist));
+                chartAvgDist.add(String.format(java.util.Locale.US, "%.2f", avgDist));
+                chartAvgLat.add(String.format(java.util.Locale.US, "%.2f", avgLat));
+                chartSuccess.add(String.format(java.util.Locale.US, "%.1f", successPct));
 
                 scenarioRowsHtml.append(String.format(
                     "<tr><td><span class=\"badge\">%s</span></td><td>%d</td><td>%.0f όροφοι</td><td>%.1f όροφοι</td><td>%s</td><td>%.1f%%</td></tr>\n",
@@ -619,10 +633,14 @@ public class EvaluationSystem {
             }
 
             double overallAvgDistance = totalCalls > 0 ? totalDistance / totalCalls : 0;
-            String fourthKpiLabel = latencyCount > 0 ? "Μέσο API Latency" : "Ποσοστό Επιτυχίας";
-            String fourthKpiValue = latencyCount > 0
+            boolean hasLatency = latencyCount > 0;
+            String fourthKpiLabel = hasLatency ? "Μέσο API Latency" : "Ποσοστό Επιτυχίας";
+            String fourthKpiValue = hasLatency
                 ? String.format("%.2f ms", totalLatency / latencyCount)
                 : String.format("%.1f%%", totalCalls > 0 ? (totalSuccess * 100.0) / totalCalls : 0);
+
+            String secondMetricLabel = hasLatency ? "Μέσο Latency (ms)" : "Ποσοστό Επιτυχίας";
+            String secondMetricData = String.join(", ", hasLatency ? chartAvgLat : chartSuccess);
 
             StringBuilder detailHeaderHtml = new StringBuilder("<tr>");
             for (String h : headers) {
@@ -648,18 +666,22 @@ public class EvaluationSystem {
                 <html lang="el">
                 <head>
                     <meta charset="UTF-8">
-                    <title>Smart Elevators - Αναφορά Αξιολόγησης</title>
+                    <title>Smart Elevators - Analytics Dashboard</title>
+                    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
                     <style>
                         body { background: #0f172a; color: #f8fafc; font-family: 'Segoe UI', system-ui, sans-serif; margin: 0; padding: 32px; }
-                        .container { max-width: 1120px; margin: 0 auto; }
+                        .container { max-width: 1140px; margin: 0 auto; }
                         h1 { color: #38bdf8; margin-bottom: 6px; font-size: 1.75rem; }
-                        h2 { color: #e2e8f0; font-size: 1.1rem; margin-top: 0; margin-bottom: 14px; }
+                        h2 { color: #e2e8f0; font-size: 1.05rem; margin-top: 0; margin-bottom: 14px; }
                         .subtitle { color: #94a3b8; margin-bottom: 26px; }
-                        .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 28px; }
+                        .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 24px; }
                         .kpi-card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 20px; }
                         .kpi-label { color: #94a3b8; font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.05em; }
                         .kpi-value { font-size: 1.75rem; font-weight: 700; margin-top: 8px; color: #38bdf8; }
-                        .table-card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 22px; margin-bottom: 24px; overflow-x: auto; }
+                        .charts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(440px, 1fr)); gap: 20px; margin-bottom: 24px; }
+                        .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 22px; margin-bottom: 24px; overflow-x: auto; }
+                        .charts-grid .card { margin-bottom: 0; }
+                        .chart-box { position: relative; height: 270px; }
                         table { width: 100%%; border-collapse: collapse; }
                         th, td { padding: 11px 14px; border-bottom: 1px solid #334155; text-align: left; font-size: 0.92rem; }
                         th { color: #94a3b8; font-weight: 600; }
@@ -668,15 +690,28 @@ public class EvaluationSystem {
                 </head>
                 <body>
                     <div class="container">
-                        <h1>🏢 Smart Elevators — Αναφορά Αξιολόγησης</h1>
-                        <div class="subtitle">Συγκεντρωτικοί δείκτες απόδοσης &amp; ομαδοποίηση κλήσεων ανά σενάριο</div>
+                        <h1>🏢 Smart Elevators — Analytics Dashboard</h1>
+                        <div class="subtitle">Αξιολόγηση απόδοσης στόλου, σύγκριση σεναρίων &amp; διαδραστικά γραφήματα</div>
+
                         <div class="kpi-grid">
                             <div class="kpi-card"><div class="kpi-label">Συνολικές Κλήσεις</div><div class="kpi-value">%d</div></div>
                             <div class="kpi-card"><div class="kpi-label">Συνολική Μετατόπιση</div><div class="kpi-value" style="color:#a78bfa;">%.0f όροφοι</div></div>
                             <div class="kpi-card"><div class="kpi-label">Μέση Διαδρομή Κλήσης</div><div class="kpi-value" style="color:#34d399;">%.1f όροφοι</div></div>
                             <div class="kpi-card"><div class="kpi-label">%s</div><div class="kpi-value" style="color:#fbbf24;">%s</div></div>
                         </div>
-                        <div class="table-card">
+
+                        <div class="charts-grid">
+                            <div class="card">
+                                <h2>Συνολική Μετατόπιση ανά Σενάριο (όροφοι)</h2>
+                                <div class="chart-box"><canvas id="totalDistChart"></canvas></div>
+                            </div>
+                            <div class="card">
+                                <h2>Μέση Διαδρομή &amp; Απόκριση ανά Σενάριο</h2>
+                                <div class="chart-box"><canvas id="avgMetricsChart"></canvas></div>
+                            </div>
+                        </div>
+
+                        <div class="card">
                             <h2>Σύνοψη Αποτελεσμάτων ανά Σενάριο</h2>
                             <table>
                                 <thead>
@@ -692,11 +727,79 @@ public class EvaluationSystem {
                                 <tbody>%s</tbody>
                             </table>
                         </div>
-                        <div class="table-card">
+
+                        <div class="card">
                             <h2>Αναλυτικό Αρχείο Κλήσεων</h2>
                             <table><thead>%s</thead><tbody>%s</tbody></table>
                         </div>
                     </div>
+
+                    <script>
+                        const labels = [%s];
+                        const totalDistData = [%s];
+                        const avgDistData = [%s];
+                        const secondMetricData = [%s];
+                        const secondMetricLabel = "%s";
+
+                        Chart.defaults.color = '#94a3b8';
+                        Chart.defaults.borderColor = '#334155';
+
+                        new Chart(document.getElementById('totalDistChart'), {
+                            type: 'bar',
+                            data: {
+                                labels: labels,
+                                datasets: [{
+                                    label: 'Συνολικοί Όροφοι',
+                                    data: totalDistData,
+                                    backgroundColor: ['rgba(56, 189, 248, 0.75)', 'rgba(167, 139, 250, 0.75)', 'rgba(52, 211, 153, 0.75)'],
+                                    borderColor: ['#38bdf8', '#a78bfa', '#34d399'],
+                                    borderWidth: 1.5,
+                                    borderRadius: 6
+                                }]
+                            },
+                            options: {
+                                responsive: true,
+                                maintainAspectRatio: false,
+                                plugins: { legend: { display: false } },
+                                scales: { y: { beginAtZero: true } }
+                            }
+                        });
+
+                        new Chart(document.getElementById('avgMetricsChart'), {
+                            type: 'bar',
+                            data: {
+                                labels: labels,
+                                datasets: [
+                                    {
+                                        label: 'Μέση Διαδρομή (όροφοι)',
+                                        data: avgDistData,
+                                        backgroundColor: 'rgba(52, 211, 153, 0.75)',
+                                        borderColor: '#34d399',
+                                        borderWidth: 1.5,
+                                        borderRadius: 6,
+                                        yAxisID: 'y'
+                                    },
+                                    {
+                                        label: secondMetricLabel,
+                                        data: secondMetricData,
+                                        backgroundColor: 'rgba(251, 191, 36, 0.75)',
+                                        borderColor: '#fbbf24',
+                                        borderWidth: 1.5,
+                                        borderRadius: 6,
+                                        yAxisID: 'y1'
+                                    }
+                                ]
+                            },
+                            options: {
+                                responsive: true,
+                                maintainAspectRatio: false,
+                                scales: {
+                                    y: { type: 'linear', position: 'left', beginAtZero: true, title: { display: true, text: 'Όροφοι' } },
+                                    y1: { type: 'linear', position: 'right', beginAtZero: true, grid: { drawOnChartArea: false }, title: { display: true, text: secondMetricLabel } }
+                                }
+                            }
+                        });
+                    </script>
                 </body>
                 </html>
                 """.formatted(
@@ -707,7 +810,12 @@ public class EvaluationSystem {
                     fourthKpiValue,
                     scenarioRowsHtml.toString(),
                     detailHeaderHtml.toString(),
-                    detailRowsHtml.toString()
+                    detailRowsHtml.toString(),
+                    String.join(", ", chartLabels),
+                    String.join(", ", chartTotalDist),
+                    String.join(", ", chartAvgDist),
+                    secondMetricData,
+                    secondMetricLabel
                 );
 
             Path target = Path.of(htmlPath);
@@ -715,7 +823,7 @@ public class EvaluationSystem {
                 Files.createDirectories(target.getParent());
             }
             Files.writeString(target, html, StandardCharsets.UTF_8);
-            System.out.println("📊 Ενημερώθηκε η αναφορά HTML με KPI cards: " + target.toAbsolutePath());
+            System.out.println("📊 Δημιουργήθηκε το διαδραστικό Analytics Dashboard: " + target.toAbsolutePath());
 
         } catch (IOException e) {
             System.err.println("❌ Σφάλμα κατά τη δημιουργία HTML: " + e.getMessage());
