@@ -4,15 +4,15 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.File;
 import java.io.FileWriter;
-import java.io.PrintWriter;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
+import java.io.PrintWriter;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -67,7 +67,7 @@ public class EvaluationSystem {
      * Κύρια ροή εκτέλεσης:
      * 1. Ελέγχει τη σύνδεση με τον server και καταγράφει πού βρίσκεται αρχικά κάθε ασανσέρ.
      * 2. Τρέχει τα επιλεγμένα σενάρια, περιμένοντας σε κάθε ένα να αδειάσουν όλοι οι ανελκυστήρες.
-     * 3. Τυπώνει τον συγκεντρωτικό πίνακα και εξάγει το αρχείο CSV.
+     * 3. Τυπώνει τον συγκεντρωτικό πίνακα και εξάγει τα αρχεία CSV και HTML.
      */
     public void execute() {
         printHeader();
@@ -104,6 +104,9 @@ public class EvaluationSystem {
 
         List results = new ArrayList();
         for (Object obj : scenariosToRun) {
+            if (Thread.currentThread().isInterrupted()) {
+                break;
+            }
             String scenario = (String) obj;
             results.add(runScenario(scenario));
         }
@@ -177,8 +180,9 @@ public class EvaluationSystem {
                     outcome.assignedElevator != null ? outcome.assignedElevator : "N/A"
             });
 
-            if (i < numCalls && delayMs > 0) {
-                sleepQuietly(delayMs);
+            if (i < numCalls && delayMs > 0 && !sleepQuietly(delayMs)) {
+                System.out.println("  [!] Η αποστολή κλήσεων διακόπηκε (interrupted).");
+                break;
             }
         }
 
@@ -203,10 +207,14 @@ public class EvaluationSystem {
      */
     private WaitOutcome waitForFleetIdle(long scenarioStartNs) {
         System.out.println("  >> Όλες οι κλήσεις εστάλησαν. Αναμονή ολοκλήρωσης διαδρομών στόλου...");
-        sleepQuietly(300);
+        if (!sleepQuietly(300)) {
+            long elapsedMs = (System.nanoTime() - scenarioStartNs) / 1_000_000;
+            System.out.println("  [!] Η αναμονή στόλου διακόπηκε (interrupted).");
+            return new WaitOutcome(elapsedMs, true);
+        }
 
         int pollCount = 0;
-        while (true) {
+        while (!Thread.currentThread().isInterrupted()) {
             long elapsedMs = (System.nanoTime() - scenarioStartNs) / 1_000_000;
             if (elapsedMs >= MAX_WAIT_TIMEOUT_MS) {
                 System.out.printf("  [!] Όριο αναμονής (%d δευτ.) — κάποιοι ανελκυστήρες κινούνται ακόμα.%n",
@@ -249,8 +257,15 @@ public class EvaluationSystem {
                 }
             }
 
-            sleepQuietly(POLL_INTERVAL_MS);
+            if (!sleepQuietly(POLL_INTERVAL_MS)) {
+                long interruptedElapsedMs = (System.nanoTime() - scenarioStartNs) / 1_000_000;
+                System.out.println("  [!] Η αναμονή στόλου διακόπηκε (interrupted).");
+                return new WaitOutcome(interruptedElapsedMs, true);
+            }
         }
+
+        long interruptedElapsedMs = (System.nanoTime() - scenarioStartNs) / 1_000_000;
+        return new WaitOutcome(interruptedElapsedMs, true);
     }
 
     /**
@@ -413,16 +428,15 @@ public class EvaluationSystem {
         System.out.println("==================================================================================");
     }
 
-    // Αποθηκεύει αναλυτικά κάθε κλήση σε αρχείο CSV (target/evaluation-report.csv)
+    // Αποθηκεύει αναλυτικά κάθε κλήση σε αρχείο CSV και στη συνέχεια παράγει το HTML dashboard
     private void exportCsvReport() {
-        generateHtmlReport("target/evaluation-report.csv", "target/evaluation-report.html");
         try {
             File targetDir = new File("target");
             if (!targetDir.exists()) {
                 targetDir.mkdirs();
             }
             File csvFile = new File(targetDir, "evaluation-report.csv");
-            try (PrintWriter writer = new PrintWriter(new FileWriter(csvFile))) {
+            try (PrintWriter writer = new PrintWriter(new FileWriter(csvFile, StandardCharsets.UTF_8))) {
                 writer.println("Scenario,CallIndex,SourceFloor,DestinationFloor,TripDistance,Status,ApiLatencyMs,AssignedElevator");
                 for (Object obj : csvRecords) {
                     String[] row = (String[]) obj;
@@ -430,6 +444,7 @@ public class EvaluationSystem {
                 }
             }
             System.out.println("Αναλυτικό αρχείο μετρήσεων εξήχθη στο: " + csvFile.getPath());
+            generateHtmlReport(csvFile.getPath(), "target/evaluation-report.html");
         } catch (Exception e) {
             System.err.println("Προειδοποίηση: Αδυναμία εγγραφής CSV (" + e.getMessage() + ")");
         }
@@ -446,11 +461,13 @@ public class EvaluationSystem {
         }
     }
 
-    private void sleepQuietly(long ms) {
+    private boolean sleepQuietly(long ms) {
         try {
             Thread.sleep(ms);
+            return true;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            return false;
         }
     }
 
@@ -527,7 +544,7 @@ public class EvaluationSystem {
 
         new EvaluationSystem(serverUrl, numCalls, maxFloor, delayMs, mode).execute();
     }
-    /**
+
     /**
      * Ομαδοποιεί τις μετρήσεις του CSV ανά σενάριο και δημιουργεί διαδραστικό
      * HTML Analytics Dashboard με KPI cards, γραφήματα Chart.js και πίνακες.
