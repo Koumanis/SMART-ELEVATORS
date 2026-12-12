@@ -1,5 +1,7 @@
 package gr.aueb.dmst.evaluation;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.File;
@@ -19,6 +21,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 
@@ -48,19 +51,19 @@ public class EvaluationSystem {
     private final String mode;
     private final HttpClient httpClient;
     private final ObjectMapper mapper;
-    private final List csvRecords;
+    private final List<String[]> csvRecords;
 
     public EvaluationSystem(String serverUrl, int numCalls, int maxFloor, int delayMs, String mode) {
         this.serverUrl = serverUrl;
         this.numCalls = numCalls;
         this.maxFloor = maxFloor;
         this.delayMs = delayMs;
-        this.mode = mode.toUpperCase();
+        this.mode = mode.toUpperCase(Locale.ROOT);
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
                 .build();
         this.mapper = new ObjectMapper();
-        this.csvRecords = new ArrayList();
+        this.csvRecords = new ArrayList<>();
     }
 
     /**
@@ -73,7 +76,7 @@ public class EvaluationSystem {
         printHeader();
 
         // Ανάκτηση αρχικής εικόνας του στόλου πριν ξεκινήσουν οι κλήσεις
-        List initialFleet = fetchElevators();
+        List<ElevatorSnapshot> initialFleet = fetchElevators();
         if (initialFleet == null) {
             System.err.println("[ΣΦΑΛΜΑ] Αδυναμία σύνδεσης στον REST Server (" + serverUrl + ").");
             System.err.println("Βεβαιωθείτε ότι τρέχει πρώτα ο RestServer.");
@@ -81,19 +84,18 @@ public class EvaluationSystem {
         }
 
         // Αποθηκεύουμε τον αρχικό όροφο κάθε ανελκυστήρα για να υπολογίσουμε στο τέλος τη μετατόπισή του
-        Map initialFloors = new LinkedHashMap();
+        Map<String, Integer> initialFloors = new LinkedHashMap<>();
         System.out.println("Σύνδεση επιτυχής! Αρχική κατάσταση στόλου (" + initialFleet.size() + " ανελκυστήρες):");
-        for (Object obj : initialFleet) {
-            Map elev = (Map) obj;
-            String id = String.valueOf(elev.get("id"));
-            int floor = toInt(elev.get("currentFloor"));
+        for (ElevatorSnapshot elev : initialFleet) {
+            String id = elev.safeId();
+            int floor = elev.currentFloor();
             initialFloors.put(id, floor);
             System.out.printf("   • Μονάδα %-2s | Αρχικός Όροφος: %3d | Κατεύθυνση: %s%n",
-                    id, floor, elev.get("direction"));
+                    id, floor, elev.safeDirection());
         }
 
         // Αν το mode είναι SUITE, τρέχουμε διαδοχικά και τα 3 σενάρια αιχμής
-        List scenariosToRun = new ArrayList();
+        List<String> scenariosToRun = new ArrayList<>();
         if ("SUITE".equals(mode)) {
             scenariosToRun.add("MORNING_RUSH");
             scenariosToRun.add("INTERFLOOR");
@@ -102,17 +104,16 @@ public class EvaluationSystem {
             scenariosToRun.add(mode);
         }
 
-        List results = new ArrayList();
-        for (Object obj : scenariosToRun) {
+        List<ScenarioResult> results = new ArrayList<>();
+        for (String scenario : scenariosToRun) {
             if (Thread.currentThread().isInterrupted()) {
                 break;
             }
-            String scenario = (String) obj;
             results.add(runScenario(scenario));
         }
 
         // Ανάκτηση τελικής θέσης στόλου (εφόσον έχουν ολοκληρωθεί όλες οι κλήσεις)
-        List finalFleet = fetchElevators();
+        List<ElevatorSnapshot> finalFleet = fetchElevators();
 
         printExecutiveSummary(results, initialFloors, finalFleet);
         exportCsvReport();
@@ -222,20 +223,19 @@ public class EvaluationSystem {
                 return new WaitOutcome(elapsedMs, true);
             }
 
-            List fleet = fetchElevators();
+            List<ElevatorSnapshot> fleet = fetchElevators();
             if (fleet != null && !fleet.isEmpty()) {
                 boolean allIdle = true;
                 StringBuilder statusLine = new StringBuilder();
 
                 for (int i = 0; i < fleet.size(); i++) {
-                    Map elev = (Map) fleet.get(i);
-                    String id = String.valueOf(elev.get("id"));
-                    int floor = toInt(elev.get("currentFloor"));
-                    String dir = String.valueOf(elev.get("direction"));
-                    boolean moving = Boolean.TRUE.equals(elev.get("moving"));
+                    ElevatorSnapshot elev = fleet.get(i);
+                    String id = elev.safeId();
+                    int floor = elev.currentFloor();
+                    String dir = elev.safeDirection();
 
                     // Αν έστω και ένας ανελκυστήρας κινείται ή δεν είναι IDLE, συνεχίζουμε την αναμονή
-                    if (!"IDLE".equalsIgnoreCase(dir) || moving) {
+                    if (!"IDLE".equalsIgnoreCase(dir) || elev.moving()) {
                         allIdle = false;
                     }
 
@@ -253,7 +253,7 @@ public class EvaluationSystem {
                 // Εμφανίζουμε ζωντανή πρόοδο κάθε 2 δευτερόλεπτα (4 έλεγχοι * 500ms)
                 pollCount++;
                 if (pollCount % 4 == 0) {
-                    System.out.printf("     [%5.1fs] %s%n", elapsedMs / 1000.0, statusLine.toString());
+                    System.out.printf("     [%5.1fs] %s%n", elapsedMs / 1000.0, statusLine);
                 }
             }
 
@@ -308,16 +308,18 @@ public class EvaluationSystem {
     }
 
     // Ζητάει από το GET /api/elevators την τρέχουσα κατάσταση όλων των ανελκυστήρων
-    private List fetchElevators() {
+    private List<ElevatorSnapshot> fetchElevators() {
         try {
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(serverUrl + "/elevators"))
                     .GET()
                     .build();
-            HttpResponse response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() == 200) {
-                return mapper.readValue(String.valueOf(response.body()), List.class);
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 200 && response.body() != null) {
+                return mapper.readValue(response.body(), new TypeReference<List<ElevatorSnapshot>>() {});
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } catch (Exception ignored) {
         }
         return null;
@@ -334,28 +336,22 @@ public class EvaluationSystem {
                     .POST(HttpRequest.BodyPublishers.ofString(payload))
                     .build();
 
-            HttpResponse response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             boolean ok = response.statusCode() >= 200 && response.statusCode() < 300;
             String assigned = null;
-            String bodyText = response.body() != null ? String.valueOf(response.body()) : "";
+            String bodyText = response.body() != null ? response.body() : "";
 
             if (ok && !bodyText.isBlank()) {
                 try {
-                    Map bodyMap = mapper.readValue(bodyText, Map.class);
-                    Object elevObj = bodyMap.get("assignedElevatorId");
-                    if (elevObj == null) {
-                        elevObj = bodyMap.get("elevatorId");
-                    }
-                    if (elevObj == null) {
-                        elevObj = bodyMap.get("id");
-                    }
-                    if (elevObj != null) {
-                        assigned = String.valueOf(elevObj);
-                    }
+                    CallDispatchResponse dispatchResponse = mapper.readValue(bodyText, CallDispatchResponse.class);
+                    assigned = dispatchResponse.resolvedElevatorId();
                 } catch (Exception ignored) {
                 }
             }
             return new DispatchOutcome(ok, assigned);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new DispatchOutcome(false, null);
         } catch (Exception e) {
             return new DispatchOutcome(false, null);
         }
@@ -370,7 +366,9 @@ public class EvaluationSystem {
     }
 
     // Τυπώνει τον συγκεντρωτικό πίνακα συμπεριλαμβάνοντας τον συνολικό χρόνο ολοκλήρωσης ανά σενάριο
-    private void printExecutiveSummary(List results, Map initialFloors, List finalFleet) {
+    private void printExecutiveSummary(List<ScenarioResult> results,
+                                       Map<String, Integer> initialFloors,
+                                       List<ElevatorSnapshot> finalFleet) {
         System.out.println("\n==================================================================================");
         System.out.println("                       ΣΥΓΚΕΝΤΡΩΤΙΚΑ ΑΠΟΤΕΛΕΣΜΑΤΑ ΑΞΙΟΛΟΓΗΣΗΣ                      ");
         System.out.println("==================================================================================");
@@ -384,8 +382,7 @@ public class EvaluationSystem {
         int grandTotalFloors = 0;
         long grandTotalCompletionMs = 0;
 
-        for (Object obj : results) {
-            ScenarioResult r = (ScenarioResult) obj;
+        for (ScenarioResult r : results) {
             double successPct = r.totalCalls > 0 ? (r.successCount * 100.0 / r.totalCalls) : 0.0;
             double avgDist = r.totalCalls > 0 ? (double) r.totalDistanceFloors / r.totalCalls : 0.0;
             double avgLat = r.successCount > 0 ? (double) r.totalLatencyMs / r.successCount : 0.0;
@@ -414,15 +411,14 @@ public class EvaluationSystem {
 
         if (finalFleet != null) {
             System.out.println("\nΤελική Κατάσταση & Μετατόπιση Στόλου Ανελκυστήρων:");
-            for (Object obj : finalFleet) {
-                Map elev = (Map) obj;
-                String id = String.valueOf(elev.get("id"));
-                int finalFloor = toInt(elev.get("currentFloor"));
-                int startFloor = initialFloors.containsKey(id) ? ((Integer) initialFloors.get(id)).intValue() : 0;
+            for (ElevatorSnapshot elev : finalFleet) {
+                String id = elev.safeId();
+                int finalFloor = elev.currentFloor();
+                int startFloor = initialFloors.getOrDefault(id, 0);
                 int netDisplacement = Math.abs(finalFloor - startFloor);
 
                 System.out.printf("   • Μονάδα %-2s | Όροφος: %3d -> %3d (Μετατόπιση: %3d όρ.) | Κατεύθυνση: %-4s | Κίνηση: %s%n",
-                        id, startFloor, finalFloor, netDisplacement, elev.get("direction"), elev.get("moving"));
+                        id, startFloor, finalFloor, netDisplacement, elev.safeDirection(), elev.moving());
             }
         }
         System.out.println("==================================================================================");
@@ -438,8 +434,7 @@ public class EvaluationSystem {
             File csvFile = new File(targetDir, "evaluation-report.csv");
             try (PrintWriter writer = new PrintWriter(new FileWriter(csvFile, StandardCharsets.UTF_8))) {
                 writer.println("Scenario,CallIndex,SourceFloor,DestinationFloor,TripDistance,Status,ApiLatencyMs,AssignedElevator");
-                for (Object obj : csvRecords) {
-                    String[] row = (String[]) obj;
+                for (String[] row : csvRecords) {
                     writer.println(String.join(",", row));
                 }
             }
@@ -450,17 +445,6 @@ public class EvaluationSystem {
         }
     }
 
-    private int toInt(Object val) {
-        if (val instanceof Number) {
-            return ((Number) val).intValue();
-        }
-        try {
-            return Integer.parseInt(String.valueOf(val));
-        } catch (Exception e) {
-            return 0;
-        }
-    }
-
     private boolean sleepQuietly(long ms) {
         try {
             Thread.sleep(ms);
@@ -468,6 +452,32 @@ public class EvaluationSystem {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return false;
+        }
+    }
+
+    // DTO αναπαράστασης της JSON απόκρισης του GET /api/elevators
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record ElevatorSnapshot(String id, int currentFloor, String direction, boolean moving) {
+        String safeId() {
+            return id != null ? id : "N/A";
+        }
+
+        String safeDirection() {
+            return direction != null ? direction : "IDLE";
+        }
+    }
+
+    // DTO αναπαράστασης της JSON απόκρισης του POST /api/calls
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record CallDispatchResponse(String assignedElevatorId, String elevatorId, String id) {
+        String resolvedElevatorId() {
+            if (assignedElevatorId != null) {
+                return assignedElevatorId;
+            }
+            if (elevatorId != null) {
+                return elevatorId;
+            }
+            return id;
         }
     }
 
@@ -568,7 +578,7 @@ public class EvaluationSystem {
             int statusCol = -1;
 
             for (int c = 0; c < headers.length; c++) {
-                String h = headers[c].trim().toLowerCase();
+                String h = headers[c].trim().toLowerCase(Locale.ROOT);
                 if (h.contains("distance")) distanceCol = c;
                 else if (h.contains("latency") || h.contains("ms") || h.contains("response")) latencyCol = c;
                 else if (h.contains("status") || h.contains("success")) statusCol = c;
@@ -618,7 +628,7 @@ public class EvaluationSystem {
                         sLatCount++;
                     }
                     if (statusCol >= 0 && statusCol < r.length) {
-                        String st = r[statusCol].trim().toLowerCase();
+                        String st = r[statusCol].trim().toLowerCase(Locale.ROOT);
                         if (st.equals("200") || st.equals("ok") || st.equals("success") || st.equals("true")) {
                             sSuccess++;
                         }
@@ -638,10 +648,10 @@ public class EvaluationSystem {
                 double successPct = sRows.isEmpty() ? 0 : (sSuccess * 100.0) / sRows.size();
 
                 chartLabels.add("\"" + scenario.replace("\"", "\\\"") + "\"");
-                chartTotalDist.add(String.format(java.util.Locale.US, "%.1f", sDist));
-                chartAvgDist.add(String.format(java.util.Locale.US, "%.2f", avgDist));
-                chartAvgLat.add(String.format(java.util.Locale.US, "%.2f", avgLat));
-                chartSuccess.add(String.format(java.util.Locale.US, "%.1f", successPct));
+                chartTotalDist.add(String.format(Locale.US, "%.1f", sDist));
+                chartAvgDist.add(String.format(Locale.US, "%.2f", avgDist));
+                chartAvgLat.add(String.format(Locale.US, "%.2f", avgLat));
+                chartSuccess.add(String.format(Locale.US, "%.1f", successPct));
 
                 scenarioRowsHtml.append(String.format(
                     "<tr><td><span class=\"badge\">%s</span></td><td>%d</td><td>%.0f όροφοι</td><td>%.1f όροφοι</td><td>%s</td><td>%.1f%%</td></tr>\n",
