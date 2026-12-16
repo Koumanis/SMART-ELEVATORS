@@ -4,17 +4,10 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-import java.io.File;
-import java.io.FileWriter;
-import java.io.IOException;
-import java.io.PrintWriter;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -52,6 +45,7 @@ public class EvaluationSystem {
     private final HttpClient httpClient;
     private final ObjectMapper mapper;
     private final List<String[]> csvRecords;
+    private final EvaluationReportGenerator reportGenerator;
 
     public EvaluationSystem(String serverUrl, int numCalls, int maxFloor, int delayMs, String mode) {
         this.serverUrl = serverUrl;
@@ -64,6 +58,7 @@ public class EvaluationSystem {
                 .build();
         this.mapper = new ObjectMapper();
         this.csvRecords = new ArrayList<>();
+        this.reportGenerator = new EvaluationReportGenerator();
     }
 
     /**
@@ -424,25 +419,9 @@ public class EvaluationSystem {
         System.out.println("==================================================================================");
     }
 
-    // Αποθηκεύει αναλυτικά κάθε κλήση σε αρχείο CSV και στη συνέχεια παράγει το HTML dashboard
+    // Εξάγει αναλυτικά κάθε κλήση σε αρχείο CSV και στη συνέχεια παράγει το HTML dashboard
     private void exportCsvReport() {
-        try {
-            File targetDir = new File("target");
-            if (!targetDir.exists()) {
-                targetDir.mkdirs();
-            }
-            File csvFile = new File(targetDir, "evaluation-report.csv");
-            try (PrintWriter writer = new PrintWriter(new FileWriter(csvFile, StandardCharsets.UTF_8))) {
-                writer.println("Scenario,CallIndex,SourceFloor,DestinationFloor,TripDistance,Status,ApiLatencyMs,AssignedElevator");
-                for (String[] row : csvRecords) {
-                    writer.println(String.join(",", row));
-                }
-            }
-            System.out.println("Αναλυτικό αρχείο μετρήσεων εξήχθη στο: " + csvFile.getPath());
-            generateHtmlReport(csvFile.getPath(), "target/evaluation-report.html");
-        } catch (Exception e) {
-            System.err.println("Προειδοποίηση: Αδυναμία εγγραφής CSV (" + e.getMessage() + ")");
-        }
+        reportGenerator.exportReports(csvRecords, "target/evaluation-report.csv", "target/evaluation-report.html");
     }
 
     private boolean sleepQuietly(long ms) {
@@ -553,315 +532,5 @@ public class EvaluationSystem {
         }
 
         new EvaluationSystem(serverUrl, numCalls, maxFloor, delayMs, mode).execute();
-    }
-
-    /**
-     * Ομαδοποιεί τις μετρήσεις του CSV ανά σενάριο και δημιουργεί διαδραστικό
-     * HTML Analytics Dashboard με KPI cards, γραφήματα Chart.js και πίνακες.
-     */
-    private static void generateHtmlReport(String csvPath, String htmlPath) {
-        try {
-            Path source = Path.of(csvPath);
-            if (!Files.exists(source)) {
-                System.err.println("⚠️ Δεν βρέθηκε το αρχείο CSV: " + csvPath);
-                return;
-            }
-
-            List<String> lines = Files.readAllLines(source, StandardCharsets.UTF_8);
-            if (lines.size() < 2) {
-                return;
-            }
-
-            String[] headers = lines.get(0).split(",");
-            int distanceCol = -1;
-            int latencyCol = -1;
-            int statusCol = -1;
-
-            for (int c = 0; c < headers.length; c++) {
-                String h = headers[c].trim().toLowerCase(Locale.ROOT);
-                if (h.contains("distance")) distanceCol = c;
-                else if (h.contains("latency") || h.contains("ms") || h.contains("response")) latencyCol = c;
-                else if (h.contains("status") || h.contains("success")) statusCol = c;
-            }
-
-            // Ομαδοποίηση των εγγραφών ανά σενάριο
-            Map<String, List<String[]>> groupedByScenario = new LinkedHashMap<>();
-            List<String[]> allRows = new ArrayList<>();
-
-            for (int i = 1; i < lines.size(); i++) {
-                String line = lines.get(i).trim();
-                if (line.isEmpty()) continue;
-                String[] cols = line.split(",");
-                allRows.add(cols);
-                String scenarioName = cols[0].trim();
-                groupedByScenario.computeIfAbsent(scenarioName, k -> new ArrayList<>()).add(cols);
-            }
-
-            int totalCalls = allRows.size();
-            double totalDistance = 0;
-            double totalLatency = 0;
-            int latencyCount = 0;
-            int totalSuccess = 0;
-
-            List<String> chartLabels = new ArrayList<>();
-            List<String> chartTotalDist = new ArrayList<>();
-            List<String> chartAvgDist = new ArrayList<>();
-            List<String> chartAvgLat = new ArrayList<>();
-            List<String> chartSuccess = new ArrayList<>();
-
-            StringBuilder scenarioRowsHtml = new StringBuilder();
-            for (Map.Entry<String, List<String[]>> entry : groupedByScenario.entrySet()) {
-                String scenario = entry.getKey();
-                List<String[]> sRows = entry.getValue();
-
-                double sDist = 0;
-                double sLat = 0;
-                int sLatCount = 0;
-                int sSuccess = 0;
-
-                for (String[] r : sRows) {
-                    if (distanceCol >= 0 && distanceCol < r.length) {
-                        sDist += parseSafeDouble(r[distanceCol]);
-                    }
-                    if (latencyCol >= 0 && latencyCol < r.length) {
-                        sLat += parseSafeDouble(r[latencyCol]);
-                        sLatCount++;
-                    }
-                    if (statusCol >= 0 && statusCol < r.length) {
-                        String st = r[statusCol].trim().toLowerCase(Locale.ROOT);
-                        if (st.equals("200") || st.equals("ok") || st.equals("success") || st.equals("true")) {
-                            sSuccess++;
-                        }
-                    } else {
-                        sSuccess++;
-                    }
-                }
-
-                totalDistance += sDist;
-                totalLatency += sLat;
-                latencyCount += sLatCount;
-                totalSuccess += sSuccess;
-
-                double avgDist = sRows.isEmpty() ? 0 : sDist / sRows.size();
-                double avgLat = sLatCount > 0 ? sLat / sLatCount : 0;
-                String latText = sLatCount > 0 ? String.format("%.2f ms", avgLat) : "—";
-                double successPct = sRows.isEmpty() ? 0 : (sSuccess * 100.0) / sRows.size();
-
-                chartLabels.add("\"" + scenario.replace("\"", "\\\"") + "\"");
-                chartTotalDist.add(String.format(Locale.US, "%.1f", sDist));
-                chartAvgDist.add(String.format(Locale.US, "%.2f", avgDist));
-                chartAvgLat.add(String.format(Locale.US, "%.2f", avgLat));
-                chartSuccess.add(String.format(Locale.US, "%.1f", successPct));
-
-                scenarioRowsHtml.append(String.format(
-                    "<tr><td><span class=\"badge\">%s</span></td><td>%d</td><td>%.0f όροφοι</td><td>%.1f όροφοι</td><td>%s</td><td>%.1f%%</td></tr>\n",
-                    scenario, sRows.size(), sDist, avgDist, latText, successPct
-                ));
-            }
-
-            double overallAvgDistance = totalCalls > 0 ? totalDistance / totalCalls : 0;
-            boolean hasLatency = latencyCount > 0;
-            String fourthKpiLabel = hasLatency ? "Μέσο API Latency" : "Ποσοστό Επιτυχίας";
-            String fourthKpiValue = hasLatency
-                ? String.format("%.2f ms", totalLatency / latencyCount)
-                : String.format("%.1f%%", totalCalls > 0 ? (totalSuccess * 100.0) / totalCalls : 0);
-
-            String secondMetricLabel = hasLatency ? "Μέσο Latency (ms)" : "Ποσοστό Επιτυχίας";
-            String secondMetricData = String.join(", ", hasLatency ? chartAvgLat : chartSuccess);
-
-            StringBuilder detailHeaderHtml = new StringBuilder("<tr>");
-            for (String h : headers) {
-                detailHeaderHtml.append("<th>").append(h.trim()).append("</th>");
-            }
-            detailHeaderHtml.append("</tr>");
-
-            StringBuilder detailRowsHtml = new StringBuilder();
-            for (String[] r : allRows) {
-                detailRowsHtml.append("<tr>");
-                for (int c = 0; c < r.length; c++) {
-                    if (c == 0) {
-                        detailRowsHtml.append("<td><span class=\"badge\">").append(r[c].trim()).append("</span></td>");
-                    } else {
-                        detailRowsHtml.append("<td>").append(r[c].trim()).append("</td>");
-                    }
-                }
-                detailRowsHtml.append("</tr>\n");
-            }
-
-            String html = """
-                <!DOCTYPE html>
-                <html lang="el">
-                <head>
-                    <meta charset="UTF-8">
-                    <title>Smart Elevators - Analytics Dashboard</title>
-                    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-                    <style>
-                        body { background: #0f172a; color: #f8fafc; font-family: 'Segoe UI', system-ui, sans-serif; margin: 0; padding: 32px; }
-                        .container { max-width: 1140px; margin: 0 auto; }
-                        h1 { color: #38bdf8; margin-bottom: 6px; font-size: 1.75rem; }
-                        h2 { color: #e2e8f0; font-size: 1.05rem; margin-top: 0; margin-bottom: 14px; }
-                        .subtitle { color: #94a3b8; margin-bottom: 26px; }
-                        .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 24px; }
-                        .kpi-card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 20px; }
-                        .kpi-label { color: #94a3b8; font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.05em; }
-                        .kpi-value { font-size: 1.75rem; font-weight: 700; margin-top: 8px; color: #38bdf8; }
-                        .charts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(440px, 1fr)); gap: 20px; margin-bottom: 24px; }
-                        .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 22px; margin-bottom: 24px; overflow-x: auto; }
-                        .charts-grid .card { margin-bottom: 0; }
-                        .chart-box { position: relative; height: 270px; }
-                        table { width: 100%%; border-collapse: collapse; }
-                        th, td { padding: 11px 14px; border-bottom: 1px solid #334155; text-align: left; font-size: 0.92rem; }
-                        th { color: #94a3b8; font-weight: 600; }
-                        .badge { background: rgba(56, 189, 248, 0.15); color: #38bdf8; padding: 4px 10px; border-radius: 6px; font-weight: 600; font-size: 0.84rem; }
-                    </style>
-                </head>
-                <body>
-                    <div class="container">
-                        <h1>🏢 Smart Elevators — Analytics Dashboard</h1>
-                        <div class="subtitle">Αξιολόγηση απόδοσης στόλου, σύγκριση σεναρίων &amp; διαδραστικά γραφήματα</div>
-
-                        <div class="kpi-grid">
-                            <div class="kpi-card"><div class="kpi-label">Συνολικές Κλήσεις</div><div class="kpi-value">%d</div></div>
-                            <div class="kpi-card"><div class="kpi-label">Συνολική Μετατόπιση</div><div class="kpi-value" style="color:#a78bfa;">%.0f όροφοι</div></div>
-                            <div class="kpi-card"><div class="kpi-label">Μέση Διαδρομή Κλήσης</div><div class="kpi-value" style="color:#34d399;">%.1f όροφοι</div></div>
-                            <div class="kpi-card"><div class="kpi-label">%s</div><div class="kpi-value" style="color:#fbbf24;">%s</div></div>
-                        </div>
-
-                        <div class="charts-grid">
-                            <div class="card">
-                                <h2>Συνολική Μετατόπιση ανά Σενάριο (όροφοι)</h2>
-                                <div class="chart-box"><canvas id="totalDistChart"></canvas></div>
-                            </div>
-                            <div class="card">
-                                <h2>Μέση Διαδρομή &amp; Απόκριση ανά Σενάριο</h2>
-                                <div class="chart-box"><canvas id="avgMetricsChart"></canvas></div>
-                            </div>
-                        </div>
-
-                        <div class="card">
-                            <h2>Σύνοψη Αποτελεσμάτων ανά Σενάριο</h2>
-                            <table>
-                                <thead>
-                                    <tr>
-                                        <th>Σενάριο</th>
-                                        <th>Κλήσεις</th>
-                                        <th>Συνολική Μετατόπιση</th>
-                                        <th>Μέση Απόσταση</th>
-                                        <th>Μέσο Latency</th>
-                                        <th>Επιτυχία</th>
-                                    </tr>
-                                </thead>
-                                <tbody>%s</tbody>
-                            </table>
-                        </div>
-
-                        <div class="card">
-                            <h2>Αναλυτικό Αρχείο Κλήσεων</h2>
-                            <table><thead>%s</thead><tbody>%s</tbody></table>
-                        </div>
-                    </div>
-
-                    <script>
-                        const labels = [%s];
-                        const totalDistData = [%s];
-                        const avgDistData = [%s];
-                        const secondMetricData = [%s];
-                        const secondMetricLabel = "%s";
-
-                        Chart.defaults.color = '#94a3b8';
-                        Chart.defaults.borderColor = '#334155';
-
-                        new Chart(document.getElementById('totalDistChart'), {
-                            type: 'bar',
-                            data: {
-                                labels: labels,
-                                datasets: [{
-                                    label: 'Συνολικοί Όροφοι',
-                                    data: totalDistData,
-                                    backgroundColor: ['rgba(56, 189, 248, 0.75)', 'rgba(167, 139, 250, 0.75)', 'rgba(52, 211, 153, 0.75)'],
-                                    borderColor: ['#38bdf8', '#a78bfa', '#34d399'],
-                                    borderWidth: 1.5,
-                                    borderRadius: 6
-                                }]
-                            },
-                            options: {
-                                responsive: true,
-                                maintainAspectRatio: false,
-                                plugins: { legend: { display: false } },
-                                scales: { y: { beginAtZero: true } }
-                            }
-                        });
-
-                        new Chart(document.getElementById('avgMetricsChart'), {
-                            type: 'bar',
-                            data: {
-                                labels: labels,
-                                datasets: [
-                                    {
-                                        label: 'Μέση Διαδρομή (όροφοι)',
-                                        data: avgDistData,
-                                        backgroundColor: 'rgba(52, 211, 153, 0.75)',
-                                        borderColor: '#34d399',
-                                        borderWidth: 1.5,
-                                        borderRadius: 6,
-                                        yAxisID: 'y'
-                                    },
-                                    {
-                                        label: secondMetricLabel,
-                                        data: secondMetricData,
-                                        backgroundColor: 'rgba(251, 191, 36, 0.75)',
-                                        borderColor: '#fbbf24',
-                                        borderWidth: 1.5,
-                                        borderRadius: 6,
-                                        yAxisID: 'y1'
-                                    }
-                                ]
-                            },
-                            options: {
-                                responsive: true,
-                                maintainAspectRatio: false,
-                                scales: {
-                                    y: { type: 'linear', position: 'left', beginAtZero: true, title: { display: true, text: 'Όροφοι' } },
-                                    y1: { type: 'linear', position: 'right', beginAtZero: true, grid: { drawOnChartArea: false }, title: { display: true, text: secondMetricLabel } }
-                                }
-                            }
-                        });
-                    </script>
-                </body>
-                </html>
-                """.formatted(
-                    totalCalls,
-                    totalDistance,
-                    overallAvgDistance,
-                    fourthKpiLabel,
-                    fourthKpiValue,
-                    scenarioRowsHtml.toString(),
-                    detailHeaderHtml.toString(),
-                    detailRowsHtml.toString(),
-                    String.join(", ", chartLabels),
-                    String.join(", ", chartTotalDist),
-                    String.join(", ", chartAvgDist),
-                    secondMetricData,
-                    secondMetricLabel
-                );
-
-            Path target = Path.of(htmlPath);
-            if (target.getParent() != null) {
-                Files.createDirectories(target.getParent());
-            }
-            Files.writeString(target, html, StandardCharsets.UTF_8);
-            System.out.println("📊 Δημιουργήθηκε το διαδραστικό Analytics Dashboard: " + target.toAbsolutePath());
-
-        } catch (IOException e) {
-            System.err.println("❌ Σφάλμα κατά τη δημιουργία HTML: " + e.getMessage());
-        }
-    }
-
-    private static double parseSafeDouble(String raw) {
-        try {
-            return Double.parseDouble(raw.trim().replace("%", ""));
-        } catch (NumberFormatException e) {
-            return 0.0;
-        }
     }
 }
