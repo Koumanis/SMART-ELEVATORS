@@ -8,6 +8,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -32,6 +33,7 @@ public class EvaluationSystem {
     private static final int DEFAULT_MAX_FLOOR = 199;
     private static final int DEFAULT_DELAY_MS = 200;
     private static final String DEFAULT_MODE = "SUITE";
+    private static final Path DEFAULT_REPORT_DIR = Path.of("target");
 
     // Ρυθμίσεις παρακολούθησης (polling) μέχρι να ολοκληρώσουν όλοι οι ανελκυστήρες
     private static final long POLL_INTERVAL_MS = 500;
@@ -46,13 +48,19 @@ public class EvaluationSystem {
     private final ObjectMapper mapper;
     private final List<String[]> csvRecords;
     private final EvaluationReportGenerator reportGenerator;
+    private final Path reportDir;
 
     public EvaluationSystem(String serverUrl, int numCalls, int maxFloor, int delayMs, String mode) {
+        this(serverUrl, numCalls, maxFloor, delayMs, mode, DEFAULT_REPORT_DIR);
+    }
+
+    EvaluationSystem(String serverUrl, int numCalls, int maxFloor, int delayMs, String mode, Path reportDir) {
         this.serverUrl = serverUrl;
         this.numCalls = numCalls;
         this.maxFloor = maxFloor;
         this.delayMs = delayMs;
         this.mode = mode.toUpperCase(Locale.ROOT);
+        this.reportDir = reportDir != null ? reportDir : DEFAULT_REPORT_DIR;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
                 .build();
@@ -421,7 +429,9 @@ public class EvaluationSystem {
 
     // Εξάγει αναλυτικά κάθε κλήση σε αρχείο CSV και στη συνέχεια παράγει το HTML dashboard
     private void exportCsvReport() {
-        reportGenerator.exportReports(csvRecords, "target/evaluation-report.csv", "target/evaluation-report.html");
+        String csvPath = reportDir.resolve("evaluation-report.csv").toString();
+        String htmlPath = reportDir.resolve("evaluation-report.html").toString();
+        reportGenerator.exportReports(csvRecords, csvPath, htmlPath);
     }
 
     private boolean sleepQuietly(long ms) {

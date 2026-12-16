@@ -2,6 +2,7 @@ package gr.aueb.dmst.evaluation;
 
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -19,12 +20,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class EvaluationSystemTest {
 
+    @TempDir
+    Path tempDir;
+
     @Test
     void executeRunsScenarioAgainstMockServerAndExportsReports() throws IOException {
-        Path csvFile = Path.of("target/evaluation-report.csv");
-        Path htmlFile = Path.of("target/evaluation-report.html");
-        Files.deleteIfExists(csvFile);
-        Files.deleteIfExists(htmlFile);
+        Path csvFile = tempDir.resolve("evaluation-report.csv");
+        Path htmlFile = tempDir.resolve("evaluation-report.html");
 
         AtomicInteger receivedCalls = new AtomicInteger(0);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -56,7 +58,7 @@ class EvaluationSystemTest {
         server.start();
         try {
             String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/api";
-            EvaluationSystem system = new EvaluationSystem(baseUrl, 3, 20, 0, "MORNING_RUSH");
+            EvaluationSystem system = new EvaluationSystem(baseUrl, 3, 20, 0, "MORNING_RUSH", tempDir);
             system.execute();
 
             assertEquals(3, receivedCalls.get());
@@ -83,7 +85,8 @@ class EvaluationSystemTest {
                 2,
                 10,
                 0,
-                "RANDOM"
+                "RANDOM",
+                tempDir
         );
 
         assertDoesNotThrow(system::execute);
