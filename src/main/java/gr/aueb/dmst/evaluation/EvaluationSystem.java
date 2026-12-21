@@ -56,9 +56,9 @@ public class EvaluationSystem {
 
     EvaluationSystem(String serverUrl, int numCalls, int maxFloor, int delayMs, String mode, Path reportDir) {
         this.serverUrl = serverUrl;
-        this.numCalls = numCalls;
-        this.maxFloor = maxFloor;
-        this.delayMs = delayMs;
+        this.numCalls = Math.max(1, numCalls);
+        this.maxFloor = Math.max(1, maxFloor);
+        this.delayMs = Math.max(0, delayMs);
         this.mode = mode.toUpperCase(Locale.ROOT);
         this.reportDir = reportDir != null ? reportDir : DEFAULT_REPORT_DIR;
         this.httpClient = HttpClient.newBuilder()
@@ -135,10 +135,7 @@ public class EvaluationSystem {
 
         Random random = new Random();
         int successCount = 0;
-        int failCount = 0;
         long totalLatencyMs = 0;
-        long minLatencyMs = Long.MAX_VALUE;
-        long maxLatencyMs = 0;
         int totalDistanceFloors = 0;
 
         // Εκκίνηση χρονομέτρου για ολόκληρο το σενάριο
@@ -156,19 +153,16 @@ public class EvaluationSystem {
             DispatchOutcome outcome = sendCall(source, dest);
             long latencyMs = (System.nanoTime() - reqStartNs) / 1_000_000;
 
-            if (outcome.success) {
+            if (outcome.success()) {
                 successCount++;
                 totalLatencyMs += latencyMs;
-                if (latencyMs < minLatencyMs) minLatencyMs = latencyMs;
-                if (latencyMs > maxLatencyMs) maxLatencyMs = latencyMs;
 
-                String assignedInfo = outcome.assignedElevator != null
-                        ? " -> Ανελκυστήρας " + outcome.assignedElevator
+                String assignedInfo = outcome.assignedElevator() != null
+                        ? " -> Ανελκυστήρας " + outcome.assignedElevator()
                         : "";
                 System.out.printf("  [%02d/%02d] Όροφος %3d -> %3d (Απόσταση: %3d όρ.) | 200 OK (%2d ms)%s%n",
                         i, numCalls, source, dest, distance, latencyMs, assignedInfo);
             } else {
-                failCount++;
                 System.out.printf("  [%02d/%02d] Όροφος %3d -> %3d | ΑΠΟΤΥΧΙΑ%n", i, numCalls, source, dest);
             }
 
@@ -179,9 +173,9 @@ public class EvaluationSystem {
                     String.valueOf(source),
                     String.valueOf(dest),
                     String.valueOf(distance),
-                    outcome.success ? "SUCCESS" : "FAILED",
+                    outcome.success() ? "SUCCESS" : "FAILED",
                     String.valueOf(latencyMs),
-                    outcome.assignedElevator != null ? outcome.assignedElevator : "N/A"
+                    outcome.assignedElevator() != null ? outcome.assignedElevator() : "N/A"
             });
 
             if (i < numCalls && delayMs > 0 && !sleepQuietly(delayMs)) {
@@ -192,15 +186,14 @@ public class EvaluationSystem {
 
         // Χρόνος που χρειάστηκε μόνο για να σταλούν όλες οι κλήσεις στον server
         long dispatchDurationMs = (System.nanoTime() - scenarioStartNs) / 1_000_000;
-        if (minLatencyMs == Long.MAX_VALUE) minLatencyMs = 0;
 
         // Αναμονή μέχρι να εξυπηρετηθούν όλες οι κλήσεις και να γίνουν όλοι οι ανελκυστήρες IDLE
         WaitOutcome waitOutcome = waitForFleetIdle(scenarioStartNs);
 
         return new ScenarioResult(
-                scenario, numCalls, successCount, failCount,
-                totalDistanceFloors, totalLatencyMs, minLatencyMs, maxLatencyMs,
-                dispatchDurationMs, waitOutcome.totalCompletionMs, waitOutcome.timedOut
+                scenario, numCalls, successCount,
+                totalDistanceFloors, totalLatencyMs,
+                dispatchDurationMs, waitOutcome.totalCompletionMs(), waitOutcome.timedOut()
         );
     }
 
@@ -386,21 +379,21 @@ public class EvaluationSystem {
         long grandTotalCompletionMs = 0;
 
         for (ScenarioResult r : results) {
-            double successPct = r.totalCalls > 0 ? (r.successCount * 100.0 / r.totalCalls) : 0.0;
-            double avgDist = r.totalCalls > 0 ? (double) r.totalDistanceFloors / r.totalCalls : 0.0;
-            double avgLat = r.successCount > 0 ? (double) r.totalLatencyMs / r.successCount : 0.0;
-            double throughput = r.dispatchDurationMs > 0 ? (r.successCount * 1000.0) / r.dispatchDurationMs : 0.0;
-            double completionSec = r.totalCompletionMs / 1000.0;
-            String timeoutMark = r.timedOut ? "*" : "";
+            double successPct = r.totalCalls() > 0 ? (r.successCount() * 100.0 / r.totalCalls()) : 0.0;
+            double avgDist = r.totalCalls() > 0 ? (double) r.totalDistanceFloors() / r.totalCalls() : 0.0;
+            double avgLat = r.successCount() > 0 ? (double) r.totalLatencyMs() / r.successCount() : 0.0;
+            double throughput = r.dispatchDurationMs() > 0 ? (r.successCount() * 1000.0) / r.dispatchDurationMs() : 0.0;
+            double completionSec = r.totalCompletionMs() / 1000.0;
+            String timeoutMark = r.timedOut() ? "*" : "";
 
             System.out.printf("%-14s | %5.1f%%   | %6.1f όρ. | %8.2f ms | %6.2f req/s | %7.2f s%s%n",
-                    r.scenario, successPct, avgDist, avgLat, throughput, completionSec, timeoutMark);
+                    r.scenario(), successPct, avgDist, avgLat, throughput, completionSec, timeoutMark);
 
-            grandTotalCalls += r.totalCalls;
-            grandTotalSuccess += r.successCount;
-            grandTotalLatency += r.totalLatencyMs;
-            grandTotalFloors += r.totalDistanceFloors;
-            grandTotalCompletionMs += r.totalCompletionMs;
+            grandTotalCalls += r.totalCalls();
+            grandTotalSuccess += r.successCount();
+            grandTotalLatency += r.totalLatencyMs();
+            grandTotalFloors += r.totalDistanceFloors();
+            grandTotalCompletionMs += r.totalCompletionMs();
         }
 
         System.out.println("----------------------------------------------------------------------------------");
@@ -470,58 +463,19 @@ public class EvaluationSystem {
         }
     }
 
-    // Βοηθητική κλάση με τα συγκεντρωτικά στατιστικά κάθε σεναρίου
-    private static class ScenarioResult {
-        final String scenario;
-        final int totalCalls;
-        final int successCount;
-        final int failCount;
-        final int totalDistanceFloors;
-        final long totalLatencyMs;
-        final long minLatencyMs;
-        final long maxLatencyMs;
-        final long dispatchDurationMs;
-        final long totalCompletionMs;
-        final boolean timedOut;
-
-        ScenarioResult(String scenario, int totalCalls, int successCount, int failCount,
-                       int totalDistanceFloors, long totalLatencyMs, long minLatencyMs,
-                       long maxLatencyMs, long dispatchDurationMs, long totalCompletionMs,
-                       boolean timedOut) {
-            this.scenario = scenario;
-            this.totalCalls = totalCalls;
-            this.successCount = successCount;
-            this.failCount = failCount;
-            this.totalDistanceFloors = totalDistanceFloors;
-            this.totalLatencyMs = totalLatencyMs;
-            this.minLatencyMs = minLatencyMs;
-            this.maxLatencyMs = maxLatencyMs;
-            this.dispatchDurationMs = dispatchDurationMs;
-            this.totalCompletionMs = totalCompletionMs;
-            this.timedOut = timedOut;
-        }
+    // Συγκεντρωτικά στατιστικά κάθε σεναρίου
+    private record ScenarioResult(String scenario, int totalCalls, int successCount,
+                                  int totalDistanceFloors, long totalLatencyMs,
+                                  long dispatchDurationMs, long totalCompletionMs,
+                                  boolean timedOut) {
     }
 
-    // Βοηθητική κλάση για το αποτέλεσμα αναμονής του στόλου
-    private static class WaitOutcome {
-        final long totalCompletionMs;
-        final boolean timedOut;
-
-        WaitOutcome(long totalCompletionMs, boolean timedOut) {
-            this.totalCompletionMs = totalCompletionMs;
-            this.timedOut = timedOut;
-        }
+    // Αποτέλεσμα αναμονής του στόλου
+    private record WaitOutcome(long totalCompletionMs, boolean timedOut) {
     }
 
-    // Βοηθητική κλάση για την απάντηση του server σε μία μεμονωμένη κλήση
-    private static class DispatchOutcome {
-        final boolean success;
-        final String assignedElevator;
-
-        DispatchOutcome(boolean success, String assignedElevator) {
-            this.success = success;
-            this.assignedElevator = assignedElevator;
-        }
+    // Απάντηση του server σε μία μεμονωμένη κλήση
+    private record DispatchOutcome(boolean success, String assignedElevator) {
     }
 
     public static void main(String[] args) {
