@@ -31,15 +31,23 @@ class ElevatorModelTest {
     void settersUpdateStateFieldsCorrectly() {
         ElevatorModel elevator = new ElevatorModel("E3");
 
+        // Έλεγχος κίνησης με κλειστές πόρτες
         elevator.setCurrentFloor(8);
         elevator.setDirection("UP");
-        elevator.setDoorsOpen(true);
         elevator.setMoving(true);
 
         assertEquals(8, elevator.getCurrentFloor());
         assertEquals("UP", elevator.getDirection());
-        assertTrue(elevator.areDoorsOpen());
+        assertFalse(elevator.areDoorsOpen());
         assertTrue(elevator.isMoving());
+
+        // Έλεγχος ανοίγματος θυρών αφού σταματήσει
+        elevator.setMoving(false);
+        elevator.setDoorsOpen(true);
+
+        assertFalse(elevator.isMoving());
+        assertEquals("IDLE", elevator.getDirection());
+        assertTrue(elevator.areDoorsOpen());
     }
 
     @Test
@@ -47,8 +55,9 @@ class ElevatorModelTest {
         ElevatorModel elevator = new ElevatorModel("E4", 0);
 
         elevator.processTrip(0, 1);
-        assertTrue(elevator.isMoving());
 
+        // Περιμένουμε λίγο να ξεκινήσει το background thread
+        Thread.sleep(50);
         // 0 -> 0 (0ms) + 1000ms πόρτες + 0 -> 1 (45ms) + 1000ms πόρτες ≈ 2045ms
         Thread.sleep(2600);
 

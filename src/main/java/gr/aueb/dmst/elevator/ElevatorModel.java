@@ -1,117 +1,229 @@
 package gr.aueb.dmst.elevator;
 
-//Κλάση ElevatorModel που αναπαριστά ένα ανελκυστήρα με βασικές λειτουργίες.
-public class ElevatorModel {
-    private final String id;   //Όνομα/κωδικός του ασανσέρ
-    private int currentFloor;  //Τρέχων όροφος του ανελκυστήρα
-    private String direction; // "UP", "DOWN", "IDLE"
-    private boolean doorsOpen; // Κατάσταση θυρών (ανοιχτές/κλειστές)
-    private boolean moving;  // Κατάσταση κίνησης
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
-    // Default constructor
-    public ElevatorModel(String id) {
-        this(id, 0);
+// Κλάση για τον ανελκυστήρα
+public class ElevatorModel {
+    // Όρια ορόφων
+    public static final int MIN_FLOOR = 0;
+    public static final int MAX_FLOOR = 200;
+
+    // Επιτρεπτές κατευθύνσεις
+    public enum Direction {
+        UP,
+        DOWN,
+        IDLE
     }
 
-    // Constructor με ορισμό αρχικού ορόφου
+    private final String id;
+    private final Object stateLock = new Object(); // Για συγχρονισμό
+    private final ExecutorService tripExecutor;  // Μία διαδρομή τη φορά
+
+    private int currentFloor;
+    private Direction direction;
+    private boolean doorsOpen;
+    private boolean moving;
+
+    // Constructor στο ισόγειο (0)
+    public ElevatorModel(String id) {
+        this(id, MIN_FLOOR);
+    }
+
+    // Constructor με αρχικό όροφο
     public ElevatorModel(String id, int initialFloor) {
+        if (id == null || id.isBlank()) {
+            throw new IllegalArgumentException("Elevator id must not be null or blank");
+        }
+        validateFloor(initialFloor, "initialFloor");
+
         this.id = id;
         this.currentFloor = initialFloor;
-        // Αρχικοποίηση της κατάστασης του ανελκυστήρα
-        this.direction = "IDLE";
+        this.direction = Direction.IDLE;
         this.doorsOpen = false;
         this.moving = false;
+
+        // Ένα thread ανά ασανσέρ
+        this.tripExecutor = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "elevator-trip-" + this.id);
+            t.setDaemon(true);
+            return t;
+        });
     }
-    // Getters και Setters για τα πεδία της κλάσης
+
     public String getId() {
         return id;
     }
 
     public int getCurrentFloor() {
-        return currentFloor;
+        synchronized (stateLock) {
+            return currentFloor;
+        }
     }
-    
+
+    // Αλλάζει όροφο μόνο αν είναι σταματημένο με κλειστές πόρτες
     public void setCurrentFloor(int currentFloor) {
-        this.currentFloor = currentFloor;
+        validateFloor(currentFloor, "currentFloor");
+        synchronized (stateLock) {
+            if (moving || doorsOpen) {
+                throw new IllegalStateException("Cannot change floor while moving or doors are open");
+            }
+            this.currentFloor = currentFloor;
+        }
     }
 
+    // Επιστρέφει την κατεύθυνση ως String για συμβατότητα με τον Dispatcher
     public String getDirection() {
-        return direction;
+        synchronized (stateLock) {
+            return direction.name();
+        }
     }
 
+    // Αλλάζει κατεύθυνση μόνο αν οι πόρτες είναι κλειστές
+    public void setDirection(Direction direction) {
+        if (direction == null) {
+            throw new IllegalArgumentException("Direction must not be null");
+        }
+        synchronized (stateLock) {
+            if (direction != Direction.IDLE && doorsOpen) {
+                throw new IllegalStateException("Cannot set moving direction while doors are open");
+            }
+            this.direction = direction;
+        }
+    }
+
+    // Δέχεται και String για συμβατότητα με τα παλιά tests
     public void setDirection(String direction) {
-        this.direction = direction;
+        if (direction == null) {
+            throw new IllegalArgumentException("Direction must not be null");
+        }
+        try {
+            setDirection(Direction.valueOf(direction.trim().toUpperCase()));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Invalid direction: " + direction);
+        }
     }
 
     public boolean areDoorsOpen() {
-        return doorsOpen;
+        synchronized (stateLock) {
+            return doorsOpen;
+        }
     }
 
+    // Ανοίγει/κλείνει πόρτες (όχι ενώ κινείται)
     public void setDoorsOpen(boolean doorsOpen) {
-        this.doorsOpen = doorsOpen;
+        synchronized (stateLock) {
+            if (doorsOpen && moving) {
+                throw new IllegalStateException("Cannot open doors while elevator is moving");
+            }
+            this.doorsOpen = doorsOpen;
+            if (doorsOpen) {
+                this.direction = Direction.IDLE;
+            }
+        }
     }
 
     public boolean isMoving() {
-        return moving;
+        synchronized (stateLock) {
+            return moving;
+        }
     }
 
+    // Ορίζει αν κινείται (όχι με ανοιχτές πόρτες)
     public void setMoving(boolean moving) {
-        this.moving = moving;
+        synchronized (stateLock) {
+            if (moving && doorsOpen) {
+                throw new IllegalStateException("Cannot start moving while doors are open");
+            }
+            this.moving = moving;
+            if (!moving) {
+                this.direction = Direction.IDLE;
+            }
+        }
     }
 
-    // Μέθοδος για να εκτελέσει το ασανσέρ μια διαδρομή
-    // Ξεκινά ένα νέο νήμα για να χειριστεί τη διαδρομή του ανελκυστήρα
+    // Εκτελεί ασύγχρονα μια διαδρομή. Τελειώνει όταν κλείσουν οι πόρτες στον προορισμό (IDLE).
     public void processTrip(int pickupFloor, int targetFloor) {
-        this.moving = true;
+        validateFloor(pickupFloor, "pickupFloor");
+        validateFloor(targetFloor, "targetFloor");
 
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    // 1. Μετάβαση στον όροφο παραλαβής
-                    if (currentFloor != pickupFloor) {
-                        moveToFloor(pickupFloor);
-                    }
-
-                // Άνοιγμα θυρών στον όροφο επιβίβασης
-                doorsOpen = true;
-                direction = "IDLE";
-                Thread.sleep(1000); // 1 δευτερόλεπτο αναμονή για επιβίβαση
+        tripExecutor.submit(() -> {
+            synchronized (stateLock) {
+                moving = true;
                 doorsOpen = false;
+            }
 
-                // 2. Μετάβαση στον όροφο προορισμού
-                if (currentFloor != targetFloor) {
+            try {
+                // Πάει στον όροφο παραλαβής
+                if (getCurrentFloor() != pickupFloor) {
+                    moveToFloor(pickupFloor);
+                }
+
+                // Επιβίβαση
+                openDoorsForBoarding();
+
+                // Πάει στον προορισμό
+                if (getCurrentFloor() != targetFloor) {
                     moveToFloor(targetFloor);
                 }
 
-                // Άνοιγμα θυρών στον τελικό όροφο
-                doorsOpen = true;
-                direction = "IDLE";
-                Thread.sleep(1000);
-                doorsOpen = false;
-
+                // Αποβίβαση
+                openDoorsForBoarding();
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+                System.err.printf("⚠️ Διακόπηκε η διαδρομή του ανελκυστήρα %s%n", id);
             } finally {
-                //Σε κάθε περίπτωση στο τέλος, το ασανσέρ σταματάει και οι πόρτες κλείνουν 
-                direction = "IDLE";
-                moving = false;
+                // Επαναφορά σε στάση με κλειστές πόρτες
+                synchronized (stateLock) {
+                    doorsOpen = false;
+                    moving = false;
+                    direction = Direction.IDLE;
+                }
             }
-        }
-        }).start(); // Εκκίνηση του νήματος
+        });
     }
-    //  Μέθοδος που χειρίζεται την κίνηση του ανελκυστήρα προς τον επιθυμητό όροφο
+
+    // Ανοίγει πόρτες για 1 δευτερόλεπτο
+    private void openDoorsForBoarding() throws InterruptedException {
+        synchronized (stateLock) {
+            moving = false;
+            direction = Direction.IDLE;
+            doorsOpen = true;
+        }
+        Thread.sleep(1000);
+        synchronized (stateLock) {
+            doorsOpen = false;
+        }
+    }
+
+    // Κίνηση όροφο-όροφο
     private void moveToFloor(int target) throws InterruptedException {
-        while (this.currentFloor != target) {
-            if (this.currentFloor < target) {
-                this.direction = "UP";
-                this.currentFloor++;
-            } else {
-                this.direction = "DOWN";
-                this.currentFloor--;
+        while (true) {
+            synchronized (stateLock) {
+                if (currentFloor == target) {
+                    direction = Direction.IDLE;
+                    moving = false;
+                    return;
+                }
+                moving = true;
+                doorsOpen = false;
+                if (currentFloor < target) {
+                    direction = Direction.UP;
+                    currentFloor++;
+                } else {
+                    direction = Direction.DOWN;
+                    currentFloor--;
+                }
             }
-            // 45ms ανά όροφο ώστε μια διαδρομή 100 ορόφων να διαρκεί περίπου 4.5 δευτερόλεπτα
             Thread.sleep(45);
+        }
+    }
+
+    // Έλεγχος ορίων ορόφου
+    private void validateFloor(int floor, String fieldName) {
+        if (floor < MIN_FLOOR || floor > MAX_FLOOR) {
+            throw new IllegalArgumentException(
+                    fieldName + " must be between " + MIN_FLOOR + " and " + MAX_FLOOR);
         }
     }
 }
