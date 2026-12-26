@@ -14,15 +14,16 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+// Tests για τα endpoints του RestServer
 class RestServerTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static HttpClient client;
     private static String baseUrl;
 
+    // Ξεκινάει τον server μία φορά πριν τα tests σε ελεύθερη θύρα
     @BeforeAll
     static void startServer() throws IOException {
         int port;
@@ -38,6 +39,7 @@ class RestServerTest {
                 .build();
     }
 
+    // Ελέγχει ότι το GET /api/elevators επιστρέφει 3 ανελκυστήρες σε JSON με CORS headers
     @Test
     void getElevatorsReturnsThreeUnitsWithCorsHeaders() throws Exception {
         HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/api/elevators"))
@@ -59,6 +61,7 @@ class RestServerTest {
         assertEquals("E3", root.get(2).get("id").asText());
     }
 
+    // Ελέγχει το preflight OPTIONS αίτημα στο /api/elevators
     @Test
     void optionsElevatorsReturnsNoContentWithCorsHeaders() throws Exception {
         HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/api/elevators"))
@@ -74,6 +77,7 @@ class RestServerTest {
         assertEquals("Content-Type", response.headers().firstValue("Access-Control-Allow-Headers").orElse(""));
     }
 
+    // Ελέγχει ότι δεν επιτρέπεται POST στο /api/elevators (405)
     @Test
     void postElevatorsReturnsMethodNotAllowed() throws Exception {
         HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/api/elevators"))
@@ -86,6 +90,7 @@ class RestServerTest {
         assertEquals(405, response.statusCode());
     }
 
+    // Ελέγχει το preflight OPTIONS αίτημα στο /api/calls
     @Test
     void optionsCallsReturnsNoContentWithCorsHeaders() throws Exception {
         HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/api/calls"))
@@ -101,6 +106,7 @@ class RestServerTest {
         assertEquals("Content-Type", response.headers().firstValue("Access-Control-Allow-Headers").orElse(""));
     }
 
+    // Ελέγχει ότι δεν επιτρέπεται GET στο /api/calls (405)
     @Test
     void getCallsReturnsMethodNotAllowed() throws Exception {
         HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/api/calls"))
@@ -113,6 +119,7 @@ class RestServerTest {
         assertEquals(405, response.statusCode());
     }
 
+    // Ελέγχει ότι έγκυρη κλήση στο POST /api/calls επιστρέφει 202 Accepted
     @Test
     void postCallsAcceptsValidRequest() throws Exception {
         String payload = "{\"sourceFloor\":0,\"destinationFloor\":1}";
@@ -124,7 +131,7 @@ class RestServerTest {
 
         HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
 
-        assertEquals(200, response.statusCode());
+        assertEquals(202, response.statusCode());
         assertTrue(response.headers().firstValue("Content-Type").orElse("").contains("application/json"));
         assertEquals("*", response.headers().firstValue("Access-Control-Allow-Origin").orElse(""));
 
@@ -133,18 +140,23 @@ class RestServerTest {
         assertEquals("Call registered successfully", body.get("message").asText());
     }
 
+    // Ελέγχει ότι άκυρο JSON στο POST /api/calls επιστρέφει καθαρά 400 Bad Request
     @Test
-    void postCallsWithInvalidJsonDropsConnection() {
+    void postCallsWithInvalidJsonReturnsBadRequest() throws Exception {
         HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/api/calls"))
                 .timeout(Duration.ofSeconds(5))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString("{invalid json"))
                 .build();
 
-        // RestServer does not currently catch JsonProcessingException, so the HTTP exchange closes abruptly.
-        assertThrows(IOException.class, () -> client.send(request, HttpResponse.BodyHandlers.ofString()));
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+
+        assertEquals(400, response.statusCode());
+        assertTrue(response.headers().firstValue("Content-Type").orElse("").contains("application/json"));
+        assertTrue(response.body().contains("error"));
     }
 
+    // Ελέγχει ότι άγνωστο endpoint επιστρέφει 404 Not Found
     @Test
     void unknownStatusEndpointReturnsNotFound() throws Exception {
         HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/api/status"))
